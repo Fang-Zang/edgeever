@@ -179,4 +179,140 @@ describe("streamDirectCompanion retry and status reporting", () => {
     expect(calls).toBe(2);
     expect(completed[0]).toMatchObject({ status: "completed", response: "After timeout" });
   });
+
+  test("synthesizes a final text answer with toolChoice=none after reaching maxSteps", async () => {
+    const prepared = {
+      ...makePrepared(),
+      maxSteps: 2,
+      tools: [{
+        name: "search_memos",
+        description: "Search memos",
+        inputSchema: { type: "object", properties: { q: { type: "string" } } },
+      }],
+    };
+    const requests = [];
+    const completed = [];
+    let step = 0;
+
+    await streamDirectCompanion(prepared, {
+      maxRetries: 0,
+      fetch: async (_url, init) => {
+        step += 1;
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        if (step <= 2) {
+          return sseResponse([
+            {
+              choices: [{
+                delta: {
+                  tool_calls: [{
+                    index: 0,
+                    id: `call_${step}`,
+                    type: "function",
+                    function: { name: "search_memos", arguments: `{"q":"t${step}"}` },
+                  }],
+                },
+              }],
+            },
+            { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+          ]);
+        }
+        return sseResponse([
+          { choices: [{ delta: { content: "Final synthesized answer." } }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 4 } },
+        ]);
+      },
+      onEvent: () => {},
+      executeTool: async (body) => ({
+        result: { memos: [{ id: "m1", title: "Note" }] },
+        tools: [{ id: `t_${step}`, name: body.name, status: "done", effects: [] }],
+        todos: [],
+        questions: [],
+        pause: false,
+      }),
+      checkpoint: async () => {},
+      complete: async (body) => {
+        completed.push(body);
+        return { turn: { ...prepared.turn, ...body } };
+      },
+    });
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    expect(completed[0]).toMatchObject({
+      status: "completed",
+      response: "Final synthesized answer.",
+    });
+  });
+
+  test("triggers a toolChoice=none follow-up when model stops empty after tool calls", async () => {
+    const prepared = {
+      ...makePrepared(),
+      maxSteps: 4,
+      tools: [{
+        name: "get_memo",
+        description: "Get memo",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+      }],
+    };
+    const requests = [];
+    const completed = [];
+    let step = 0;
+
+    await streamDirectCompanion(prepared, {
+      maxRetries: 0,
+      fetch: async (_url, init) => {
+        step += 1;
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        if (step === 1) {
+          return sseResponse([
+            {
+              choices: [{
+                delta: {
+                  tool_calls: [{
+                    index: 0,
+                    id: "call_1",
+                    type: "function",
+                    function: { name: "get_memo", arguments: '{"id":"m1"}' },
+                  }],
+                },
+              }],
+            },
+            { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+          ]);
+        }
+        if (step === 2) {
+          return sseResponse([
+            { choices: [{ delta: {}, finish_reason: "stop" }] },
+          ]);
+        }
+        return sseResponse([
+          { choices: [{ delta: { content: "Recovered post-tool answer." } }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ]);
+      },
+      onEvent: () => {},
+      executeTool: async (body) => ({
+        result: { memo: { id: "m1", title: "Note", body: "Content" } },
+        tools: [{ id: "t_1", name: body.name, status: "done", effects: [] }],
+        todos: [],
+        questions: [],
+        pause: false,
+      }),
+      checkpoint: async () => {},
+      complete: async (body) => {
+        completed.push(body);
+        return { turn: { ...prepared.turn, ...body } };
+      },
+    });
+
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    expect(JSON.stringify(requests[2].messages)).toContain("Content");
+    expect(completed[0]).toMatchObject({
+      status: "completed",
+      response: "Recovered post-tool answer.",
+    });
+  });
 });
