@@ -139,6 +139,25 @@ const walkHast = (
 };
 
 const DEFAULT_THEMES: ReturnType<CodeHighlighterPlugin["getThemes"]> = ["github-light", "github-dark"];
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 128;
+const MAX_CACHED_CODE_LENGTH = 50_000;
+const highlightCache = new Map<string, HighlightResult>();
+
+const readCachedHighlight = (key: string): HighlightResult | undefined => {
+  const cached = highlightCache.get(key);
+  if (!cached) return undefined;
+  highlightCache.delete(key);
+  highlightCache.set(key, cached);
+  return cached;
+};
+
+const writeCachedHighlight = (key: string, result: HighlightResult) => {
+  if (highlightCache.size >= MAX_HIGHLIGHT_CACHE_ENTRIES) {
+    const oldest = highlightCache.keys().next().value;
+    if (oldest !== undefined) highlightCache.delete(oldest);
+  }
+  highlightCache.set(key, result);
+};
 
 export const sidebarCodePlugin: CodeHighlighterPlugin = {
   name: "shiki",
@@ -152,6 +171,13 @@ export const sidebarCodePlugin: CodeHighlighterPlugin = {
   },
   highlight({ code, language }: HighlightOptions): HighlightResult {
     const resolved = resolveLanguage(String(language ?? ""));
+    const cacheable = Boolean(code) && code.length <= MAX_CACHED_CODE_LENGTH;
+    const key = cacheable ? `${resolved}\0${code}` : "";
+    if (cacheable) {
+      const cached = readCachedHighlight(key);
+      if (cached) return cached;
+    }
+
     const lines: HighlightToken[][] = [[]];
     const offsetRef = { value: 0 };
 
@@ -166,10 +192,12 @@ export const sidebarCodePlugin: CodeHighlighterPlugin = {
       }
     }
 
-    return {
+    const result: HighlightResult = {
       bg: "transparent",
       fg: "inherit",
       tokens: lines,
     };
+    if (cacheable) writeCachedHighlight(key, result);
+    return result;
   },
 };

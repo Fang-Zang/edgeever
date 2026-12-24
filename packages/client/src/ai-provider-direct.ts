@@ -1,5 +1,6 @@
 import type { AiProvider, AiDiscoveredModel } from "@edgeever/shared";
 import { describeAiProviderHttpFailure, mergeAiRequestHeaders } from "@edgeever/shared/ai-generation";
+import { stripOpenAiResponsesSuffix } from "./openai-responses-compat";
 const normalizeAiBaseUrl = (value: string) => value.trim().replace(/\/+$/, "");
 const asRecord = (value: unknown): Record<string, unknown> | null => value && typeof value === "object" ? value as Record<string, unknown> : null;
 export const discoverAiModels = async (
@@ -11,7 +12,8 @@ export const discoverAiModels = async (
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<AiDiscoveredModel[]> => {
-  const url = `${normalizeAiBaseUrl(config.baseUrl)}/models`;
+  const normalizedBase = normalizeAiBaseUrl(config.baseUrl);
+  const url = `${config.provider === "openai-compatible" ? stripOpenAiResponsesSuffix(normalizedBase) : normalizedBase}/models`;
   const headers = new Headers({ Accept: "application/json" });
   if (config.provider === "anthropic") {
     headers.set("x-api-key", config.apiKey);

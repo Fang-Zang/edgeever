@@ -29,6 +29,7 @@ import type {
   PluginAiStatus,
 } from "@edgeever/shared";
 import { throwIfAborted } from "./abort-signal";
+import type { CompanionStreamStatus } from "./companion-retry";
 import type { AiRunRequest } from "./ai-long-generation";
 import type {
   AiProviderCreatePayload,
@@ -70,7 +71,13 @@ export const createAiEndpoints = (
 
   const runPreparedCompanion = async (
     prepared: CompanionPreparedTurn,
-    streamOptions: { signal?: AbortSignal; onEvent: (event: CompanionEvent) => void },
+    streamOptions: {
+      signal?: AbortSignal;
+      onEvent: (event: CompanionEvent) => void;
+      onStatus?: (status: CompanionStreamStatus) => void;
+      maxRetries?: number;
+      idleTimeoutMs?: number;
+    },
   ) => {
     const { streamDirectCompanion } = await import("./companion-direct-stream");
     const turnId = prepared.turn.id;
@@ -78,6 +85,9 @@ export const createAiEndpoints = (
       fetch: providerFetch(),
       signal: streamOptions.signal,
       onEvent: streamOptions.onEvent,
+      onStatus: streamOptions.onStatus,
+      maxRetries: streamOptions.maxRetries,
+      idleTimeoutMs: streamOptions.idleTimeoutMs,
       executeTool: async (body) => {
         const executed = await request<CompanionToolExecuteResult>(
           `/api/v1/companion/turns/${encodeURIComponent(turnId)}/tools`,
@@ -159,7 +169,13 @@ export const createAiEndpoints = (
   const runCompanionDirect = async (
     preparePath: string,
     payload: unknown,
-    streamOptions: { signal?: AbortSignal; onEvent: (event: CompanionEvent) => void },
+    streamOptions: {
+      signal?: AbortSignal;
+      onEvent: (event: CompanionEvent) => void;
+      onStatus?: (status: CompanionStreamStatus) => void;
+      maxRetries?: number;
+      idleTimeoutMs?: number;
+    },
   ) => {
     throwIfAborted(streamOptions.signal);
     const { context, response } = await send(preparePath, {
@@ -424,7 +440,17 @@ export const createAiEndpoints = (
     listCompanionTurns: () => request<{ turns: CompanionTurn[] }>("/api/v1/companion/turns"),
     getCompanionTurn: (id: string) => request<{ turn: CompanionTurn }>(`/api/v1/companion/turns/${encodeURIComponent(id)}`),
     cancelCompanionTurn: (id: string) => request<{ ok: true }>(`/api/v1/companion/turns/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
-    resumeCompanionTurn: async (id: string, payload: CompanionTurnResume = {}, options: { signal?: AbortSignal; onEvent: (event: CompanionEvent) => void }) => {
+    resumeCompanionTurn: async (
+      id: string,
+      payload: CompanionTurnResume = {},
+      options: {
+        signal?: AbortSignal;
+        onEvent: (event: CompanionEvent) => void;
+        onStatus?: (status: CompanionStreamStatus) => void;
+        maxRetries?: number;
+        idleTimeoutMs?: number;
+      },
+    ) => {
       await runCompanionDirect(`/api/v1/companion/turns/${encodeURIComponent(id)}/resume/prepare`, payload, options);
     },
     clearCompanionHistory: () => request<{ ok: true }>("/api/v1/companion/history", { method: "DELETE" }),
@@ -437,7 +463,16 @@ export const createAiEndpoints = (
     importCompanionMemories: (memories: { content: string; kind?: "explicit" | "inferred" }[], controls?: { useMemory: boolean; learningEnabled: boolean }) => request<{ memories: CompanionMemory[] }>("/api/v1/companion/import-memories", {
       method: "POST", body: JSON.stringify({ version: 2, memories, controls }),
     }),
-    streamCompanion: async (payload: CompanionTurnInput, streamOptions: { signal?: AbortSignal; onEvent: (event: CompanionEvent) => void }) => {
+    streamCompanion: async (
+      payload: CompanionTurnInput,
+      streamOptions: {
+        signal?: AbortSignal;
+        onEvent: (event: CompanionEvent) => void;
+        onStatus?: (status: CompanionStreamStatus) => void;
+        maxRetries?: number;
+        idleTimeoutMs?: number;
+      },
+    ) => {
       await runCompanionDirect("/api/v1/companion/turns/prepare", payload, streamOptions);
     },
 

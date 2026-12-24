@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import type { CompanionStreamStatus } from "@edgeever/client";
 import type {
   CompanionAction,
   CompanionAnswer,
@@ -7,6 +8,11 @@ import type {
 } from "@edgeever/shared";
 import { api, ApiRequestError } from "@/lib/api";
 import { createClientUuid } from "@/lib/client-id";
+import {
+  formatCompanionErrorMessage,
+  mergeCompanionServerTurns,
+  upsertCompanionTurn,
+} from "./ai-sidebar-companion-state";
 import {
   attachmentServerCode,
   explainCompanionDiagnostics,
@@ -53,8 +59,77 @@ export function useAiSidebarCompanion({
   const [acting, setActing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [turnFailures, setTurnFailures] = useState<Record<string, string>>({});
+  const [liveStatuses, setLiveStatuses] = useState<Record<string, CompanionStreamStatus>>({});
   const [useMemory, setUseMemory] = useState(false);
-  const [threadPinnedState, setThreadPinnedState] = useState(false);
+  const threadPinnedRef = useRef(false);
+  const turnFailuresRef = useRef<Record<string, string>>({});
+  turnFailuresRef.current = turnFailures;
+
+  const pendingDeltasRef = useRef(new Map<string, string>());
+  const flushedFirstDeltaRef = useRef(new Set<string>());
+  const flushHandleRef = useRef<{ id: number; raf: boolean } | null>(null);
+
+  const setTurnLiveStatus = useCallback((id: string, status: CompanionStreamStatus) => {
+    if (!aliveRef.current) return;
+    setLiveStatuses((previous) => ({ ...previous, [id]: status }));
+  }, [aliveRef]);
+
+  const clearTurnLiveStatus = useCallback((id: string) => {
+    flushedFirstDeltaRef.current.delete(id);
+    if (!aliveRef.current) return;
+    setLiveStatuses((previous) => {
+      if (!(id in previous)) return previous;
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }, [aliveRef]);
+
+  const cancelScheduledFlush = useCallback(() => {
+    const handle = flushHandleRef.current;
+    if (!handle) return;
+    flushHandleRef.current = null;
+    if (handle.raf && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(handle.id);
+    } else if (typeof window !== "undefined") {
+      window.clearTimeout(handle.id);
+    }
+  }, []);
+
+  const flushPendingDeltas = useCallback(() => {
+    cancelScheduledFlush();
+    const pending = pendingDeltasRef.current;
+    if (pending.size === 0 || !aliveRef.current) {
+      pending.clear();
+      return;
+    }
+    const batch = new Map(pending);
+    pending.clear();
+    setTurns((previous) => {
+      let changed = false;
+      const next = previous.map((turn) => {
+        const delta = batch.get(turn.id);
+        if (!delta) return turn;
+        changed = true;
+        return { ...turn, response: turn.response + delta };
+      });
+      return changed ? next : previous;
+    });
+  }, [aliveRef, cancelScheduledFlush]);
+
+  const scheduleDeltaFlush = useCallback(() => {
+    if (flushHandleRef.current) return;
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      flushHandleRef.current = { id: window.requestAnimationFrame(flushPendingDeltas), raf: true };
+    } else if (typeof window !== "undefined") {
+      flushHandleRef.current = { id: window.setTimeout(flushPendingDeltas, 16), raf: false };
+    }
+  }, [flushPendingDeltas]);
+
+  useEffect(() => () => {
+    cancelScheduledFlush();
+    pendingDeltasRef.current.clear();
+  }, [cancelScheduledFlush]);
 
   const explainDiagnostics = useCallback(
     (diagnostics?: Parameters<typeof explainCompanionDiagnostics>[1]) =>
@@ -66,6 +141,8 @@ export function useAiSidebarCompanion({
     (cause: unknown) => explainCompanionError(t, cause),
     [t],
   );
+  const explainErrorRef = useRef(explainError);
+  explainErrorRef.current = explainError;
 
   const reloadCompanion = useCallback(async () => {
     const [turnResult, actionResult] = await Promise.all([
@@ -73,16 +150,21 @@ export function useAiSidebarCompanion({
       api.listCompanionActions(),
     ]);
     if (!aliveRef.current) return;
-    setTurns(turnResult.turns);
+    const failedIds = new Set(Object.keys(turnFailuresRef.current));
+    const activeTurnId = activeRef.current?.kind === "companion" ? activeRef.current.id : null;
+    setTurns((localTurns) => mergeCompanionServerTurns(turnResult.turns, localTurns, {
+      activeTurnId,
+      failedTurnIds: failedIds,
+    }));
     setActions(actionResult.actions);
     setThreadId((current) => {
-      if (threadPinnedState) return current;
+      if (threadPinnedRef.current) return current;
       const stored = readAiSidebarThread();
       const ids = new Set(turnResult.turns.map((turn) => turn.threadId));
       if (stored && ids.has(stored)) return stored;
       return turnResult.turns[0]?.threadId ?? current;
     });
-  }, [aliveRef, threadPinnedState]);
+  }, [activeRef, aliveRef]);
 
   useEffect(() => {
     if (!companionAvailable || source === "local") {
@@ -97,51 +179,68 @@ export function useAiSidebarCompanion({
         if (!cancelled && aliveRef.current) setUseMemory(result.settings.useMemory === true);
       }),
     ]).catch((cause) => {
-      if (!cancelled && aliveRef.current) setError(explainError(cause));
+      if (!cancelled && aliveRef.current) setError(explainErrorRef.current(cause));
     }).finally(() => {
       if (!cancelled && aliveRef.current) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [aliveRef, companionAvailable, explainError, reloadCompanion, setError, source]);
+  }, [aliveRef, companionAvailable, reloadCompanion, setError, source]);
 
   const applyStreamEvent = useCallback((id: string, event: CompanionEvent) => {
     if (!aliveRef.current) return;
     if (event.type === "text-delta") {
-      setTurns((previous) => previous.map((turn) => (
-        turn.id === id ? { ...turn, response: turn.response + event.text } : turn
-      )));
+      if (event.text && !flushedFirstDeltaRef.current.has(id)) {
+        flushedFirstDeltaRef.current.add(id);
+        setTurns((previous) => previous.map((turn) => (
+          turn.id === id ? { ...turn, response: turn.response + event.text } : turn
+        )));
+        return;
+      }
+      pendingDeltasRef.current.set(id, (pendingDeltasRef.current.get(id) ?? "") + event.text);
+      scheduleDeltaFlush();
+      return;
     }
     if (event.type === "process") {
+      pendingDeltasRef.current.delete(id);
+      flushedFirstDeltaRef.current.delete(id);
+      flushPendingDeltas();
       setTurns((previous) => previous.map((turn) => (
         turn.id === id ? { ...turn, process: event.text, response: "" } : turn
       )));
+      return;
     }
+    flushPendingDeltas();
     if (event.type === "tools") {
       setTurns((previous) => previous.map((turn) => (
         turn.id === id ? { ...turn, tools: event.tools, todos: event.todos, questions: event.questions } : turn
       )));
     }
     if (event.type === "done") {
-      setTurns((previous) => previous.map((turn) => (turn.id === id ? event.turn : turn)));
+      setTurns((previous) => upsertCompanionTurn(previous, event.turn));
     }
     if (event.type === "error") {
       const detail = explainDiagnostics(event.diagnostics);
       const explanation = explainError(new ApiRequestError(event.code, 0, event.code));
-      const message = event.code === "companion_generation_failed"
-        ? detail || explanation
-        : [explanation, detail].filter(Boolean).join(" ");
+      const message = formatCompanionErrorMessage(
+        event.code,
+        explanation,
+        detail,
+        event.diagnostics?.gatewayMessage,
+      );
       setError(message);
       setTurnFailures((previous) => ({ ...previous, [id]: message }));
       if (attachmentServerCode(event.code)) restoreAttachments(attachmentSnapshotRef.current);
     }
-  }, [aliveRef, attachmentSnapshotRef, explainDiagnostics, explainError, restoreAttachments, setError]);
+  }, [aliveRef, attachmentSnapshotRef, explainDiagnostics, explainError, flushPendingDeltas, restoreAttachments, scheduleDeltaFlush, setError]);
 
   const recoverTurn = useCallback(async (id: string) => {
+    flushPendingDeltas();
     try {
       const { turn } = await api.getCompanionTurn(id);
-      if (aliveRef.current) setTurns((previous) => previous.map((item) => (item.id === id ? turn : item)));
+      if (aliveRef.current) setTurns((previous) => upsertCompanionTurn(previous, turn));
     } catch {
       if (aliveRef.current) {
+        turnFailuresRef.current = { ...turnFailuresRef.current, [id]: turnFailuresRef.current[id] ?? "" };
         setTurns((previous) => previous.map((item) => (
           item.id === id && item.status === "running" ? { ...item, status: "failed" } : item
         )));
@@ -149,7 +248,7 @@ export function useAiSidebarCompanion({
     }
     if (aliveRef.current) await reloadCompanion().catch(() => undefined);
     await onCompanionNotesChanged?.()?.catch(() => undefined);
-  }, [aliveRef, onCompanionNotesChanged, reloadCompanion]);
+  }, [aliveRef, flushPendingDeltas, onCompanionNotesChanged, reloadCompanion]);
 
   const resume = (turn: CompanionTurn, answers?: CompanionAnswer[]) => {
     if (lockedRef.current) return;
@@ -161,11 +260,14 @@ export function useAiSidebarCompanion({
     setTurns((previous) => previous.map((item) => (
       item.id === turn.id ? { ...item, status: "running" } : item
     )));
+    setTurnLiveStatus(turn.id, { phase: "preparing", startedAt: Date.now() });
     void (async () => {
       let completed = false;
       try {
         await api.resumeCompanionTurn(turn.id, answers ? { answers } : {}, {
           signal: controller.signal,
+          maxRetries: 3,
+          onStatus: (status) => setTurnLiveStatus(turn.id, status),
           onEvent: (event) => {
             if (event.type === "done") completed = true;
             applyStreamEvent(turn.id, event);
@@ -180,6 +282,7 @@ export function useAiSidebarCompanion({
       } finally {
         if (activeRef.current?.id === turn.id) activeRef.current = null;
         lockedRef.current = false;
+        clearTurnLiveStatus(turn.id);
         if (aliveRef.current) setBusy(false);
         if (aliveRef.current) await recoverTurn(turn.id);
       }
@@ -237,12 +340,16 @@ export function useAiSidebarCompanion({
     }
   };
 
-  const rememberThread = (id: string) => {
-    setThreadPinnedState(true);
+  const rememberThread = useCallback((id: string) => {
+    threadPinnedRef.current = true;
     setThreadId(id);
     setError(null);
     writeAiSidebarThread(id);
-  };
+  }, [setError]);
+
+  const pinThread = useCallback(() => {
+    threadPinnedRef.current = true;
+  }, []);
 
   return {
     turns,
@@ -250,12 +357,15 @@ export function useAiSidebarCompanion({
     actions,
     threadId,
     rememberThread,
-    pinThread: () => setThreadPinnedState(true),
+    pinThread,
     conflicts,
     acting,
     loading,
     turnFailures,
     setTurnFailures,
+    liveStatuses,
+    setTurnLiveStatus,
+    clearTurnLiveStatus,
     useMemory,
     explainError,
     reloadCompanion,

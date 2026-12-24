@@ -207,6 +207,9 @@ function AiSidebarSession({
     loading,
     turnFailures,
     setTurnFailures,
+    liveStatuses,
+    setTurnLiveStatus,
+    clearTurnLiveStatus,
     useMemory,
     explainError,
     reloadCompanion,
@@ -423,16 +426,35 @@ function AiSidebarSession({
         ...(focus ? { focus } : {}),
       };
       setIncludeCurrentNote(false);
+      setTurnLiveStatus(id, { phase: "preparing", startedAt: Date.now() });
       void (async () => {
         let completed = false;
+        let receivedAnyEvent = false;
         try {
-          await api.streamCompanion(payload, {
-            signal: controller.signal,
-            onEvent: (event) => {
-              if (event.type === "done") completed = true;
-              applyStreamEvent(id, event);
-            },
-          });
+          for (let prepAttempt = 0; prepAttempt <= 2; prepAttempt += 1) {
+            try {
+              await api.streamCompanion(payload, {
+                signal: controller.signal,
+                maxRetries: 3,
+                onStatus: (status) => setTurnLiveStatus(id, status),
+                onEvent: (event) => {
+                  receivedAnyEvent = true;
+                  if (event.type === "done") completed = true;
+                  applyStreamEvent(id, event);
+                },
+              });
+              break;
+            } catch (prepError) {
+              const retryable = !receivedAnyEvent
+                && !controller.signal.aborted
+                && !(prepError instanceof ApiRequestError && prepError.status >= 400 && prepError.status < 500 && prepError.status !== 408 && prepError.status !== 429)
+                && !attachmentServerCode(prepError instanceof ApiRequestError ? prepError.code : undefined);
+              if (!retryable || prepAttempt >= 2) throw prepError;
+              setTurnLiveStatus(id, { phase: "retrying", startedAt: Date.now(), attempt: prepAttempt + 1, maxAttempts: 2 });
+              await new Promise((resolve) => window.setTimeout(resolve, 1000 * (prepAttempt + 1)));
+              if (controller.signal.aborted) break;
+            }
+          }
         } catch (cause) {
           if (attachmentServerCode(cause instanceof ApiRequestError ? cause.code : undefined)) {
             restoreAttachments(snapshot);
@@ -445,6 +467,7 @@ function AiSidebarSession({
         } finally {
           if (active.current?.id === id) active.current = null;
           locked.current = false;
+          clearTurnLiveStatus(id);
           if (alive.current) {
             setBusy(false);
             await recoverTurn(id);
@@ -491,9 +514,11 @@ function AiSidebarSession({
     pinThread,
     recoverTurn,
     restoreAttachments,
+    clearTurnLiveStatus,
     setLocalTurns,
     setSource,
     setTurnFailures,
+    setTurnLiveStatus,
     setTurns,
     t,
     threadId,
@@ -595,7 +620,7 @@ function AiSidebarSession({
     addFilesRef.current = (files) => { void addFiles(files); };
   }, [addFiles, addFilesRef]);
 
-  const openLinkedNote = (event: MouseEvent<HTMLElement>, sources: Array<{ id: string; notebookId?: string }>) => {
+  const openLinkedNote = useCallback((event: MouseEvent<HTMLElement>, sources: Array<{ id: string; notebookId?: string }>) => {
     if (!onOpenCompanionNote) return;
     const linked = memoTargetFromSidebarLinkEvent(event);
     if (!linked) return;
@@ -604,7 +629,37 @@ function AiSidebarSession({
       sources.find((item) => item.id === linked.memoId)?.notebookId ?? "",
       linked.heading ? { heading: linked.heading } : undefined,
     );
-  };
+  }, [onOpenCompanionNote]);
+
+  const handleApplyAction = useCallback((action: Parameters<typeof applyAction>[0]) => {
+    void applyAction(action);
+  }, [applyAction]);
+
+  const handleDismissAction = useCallback((action: Parameters<typeof dismissAction>[0]) => {
+    void dismissAction(action);
+  }, [dismissAction]);
+
+  const handleAddFiles = useCallback((files: File[]) => {
+    void addFiles(files);
+  }, [addFiles]);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setAttachments((current) => current.filter((item) => item.localId !== id));
+  }, []);
+
+  const handleStop = useCallback(() => {
+    void stop();
+  }, [stop]);
+
+  const handleRetryTurn = useCallback((turn: { message: string }) => {
+    if (locked.current || !turn.message.trim()) return;
+    void launch(turn.message).catch(() => undefined);
+  }, [launch]);
+
+  const handleSelectorPendingChange = useCallback((pending: boolean) => {
+    selectionPendingRef.current = pending;
+    setSelectionPending(pending);
+  }, []);
 
   const companionThreads = useMemo(() => chatThreadsFromTurns(turns), [turns]);
   const localThreadList = useMemo(() => chatThreadsFromTurns(localTurns), [localTurns]);
@@ -625,24 +680,42 @@ function AiSidebarSession({
     }
     if (companionThreads.some((thread) => thread.id === threadId)) rememberThread(createClientUuid());
   };
-  const threadTurns = turns.filter((turn) => turn.threadId === threadId).slice().reverse();
-  const localThreadTurns = localTurns.filter((turn) => turn.threadId === localThreadId);
+  const threadTurns = useMemo(
+    () => turns.filter((turn) => turn.threadId === threadId).slice().reverse(),
+    [threadId, turns],
+  );
+  const localThreadTurns = useMemo(
+    () => localTurns.filter((turn) => turn.threadId === localThreadId),
+    [localThreadId, localTurns],
+  );
   const visibleCompanion = source === "builtin";
   const visibleTurns = visibleCompanion ? threadTurns : localThreadTurns;
   const running = busy || visibleTurns.some((turn) => turn.status === "running");
   // The body draft is one turn of the conversation, placed by when it was generated (#652 PR B).
   const currentDraft = bodyDraft.draft;
   const draftSlot = currentDraft ? visibleTurns.filter((turn) => turn.createdAt <= currentDraft.createdAt).length : -1;
-  const draftTurn = currentDraft ? (
+  const handleDiscardDraft = useCallback(() => {
+    void bodyDraft.discard();
+  }, [bodyDraft.discard]);
+  const draftTurn = useMemo(() => (currentDraft ? (
     <AiBodyDraftTurn
       draft={currentDraft}
       userMessageClassName={SIDEBAR_USER_MESSAGE_CLASS_NAME}
       onStop={bodyDraft.stop}
-      onDiscard={() => void bodyDraft.discard()}
+      onDiscard={handleDiscardDraft}
       onRegenerate={bodyDraft.regenerate}
       onApply={bodyDraft.apply}
     />
-  ) : null;
+  ) : null), [bodyDraft.apply, bodyDraft.regenerate, bodyDraft.stop, currentDraft, handleDiscardDraft]);
+  const aiSelector = useMemo(() => (
+    <AiAgentSelector
+      source={source}
+      adapterId={localAdapterId}
+      sessionKey={localThreadId}
+      disabled={running || acting || loading}
+      onPendingChange={handleSelectorPendingChange}
+    />
+  ), [acting, handleSelectorPendingChange, loading, localAdapterId, localThreadId, running, source]);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col bg-card">
@@ -693,13 +766,15 @@ function AiSidebarSession({
             actions={actions}
             conflicts={conflicts}
             turnFailures={turnFailures}
+            liveStatuses={liveStatuses}
             selectionTurnKinds={selectionTurnKinds}
             selectionPinned={Boolean(selectionPin)}
             onOpenLinkedNote={openLinkedNote}
             onOpenCompanionNote={onOpenCompanionNote}
             onResumeTurn={resume}
-            onApplyAction={(action) => void applyAction(action)}
-            onDismissAction={(action) => void dismissAction(action)}
+            onRetryTurn={handleRetryTurn}
+            onApplyAction={handleApplyAction}
+            onDismissAction={handleDismissAction}
             onReplaceSelection={onReplaceSelection}
             onRetranslateSelection={retranslateSelection}
           />
@@ -766,24 +841,13 @@ function AiSidebarSession({
                 currentNoteAvailable={Boolean(noteTitle?.trim() || contentMarkdown?.trim())}
                 onIncludeCurrentNoteChange={setIncludeCurrentNote}
                 placeholder={t("aiAssistant.sidebar.placeholder")}
-                onAddFiles={(files) => { void addFiles(files); }}
-                onRemoveAttachment={(id) => setAttachments((current) => current.filter((item) => item.localId !== id))}
+                onAddFiles={handleAddFiles}
+                onRemoveAttachment={handleRemoveAttachment}
                 onLaunch={launch}
-                onStop={() => { void stop(); }}
+                onStop={handleStop}
                 skillPrompt={skillPrompt}
                 onBodySkill={runBodySkill}
-                aiSelector={
-                  <AiAgentSelector
-                    source={source}
-                    adapterId={localAdapterId}
-                    sessionKey={localThreadId}
-                    disabled={running || acting || loading}
-                    onPendingChange={(pending) => {
-                      selectionPendingRef.current = pending;
-                      setSelectionPending(pending);
-                    }}
-                  />
-                }
+                aiSelector={aiSelector}
                 focusToken={composerFocusToken}
               />
             </PromptInputProvider>

@@ -1,6 +1,7 @@
 import type { AiPreparedTagSuggestions, AiPreparedTextGeneration } from "@edgeever/shared";
 import { describeAiProviderHttpFailure, mergeAiRequestHeaders, parseAiRequestHeaders } from "@edgeever/shared/ai-generation";
 import { finalizeAiTagSuggestions, parseAiTagSuggestionNames } from "@edgeever/shared/ai-tag-suggestions";
+import { createOpenAICompatibleFetch } from "./openai-compatible-compat";
 
 export const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" ? value as Record<string, unknown> : null;
@@ -154,7 +155,10 @@ export const generateDirectAiTextFetch = async (
     };
   }
 
-  const response = await options.fetch(url, {
+  const requestFetch = prepared.provider === "openai-compatible"
+    ? createOpenAICompatibleFetch(options.fetch, { baseUrl: prepared.baseUrl, modelId: prepared.modelId })
+    : options.fetch;
+  const response = await requestFetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(body),

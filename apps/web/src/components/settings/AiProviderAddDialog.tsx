@@ -4,7 +4,14 @@ import { AI_REQUEST_HEADER_LIMITS, type AiProvider } from "@edgeever/shared";
 import { Check, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { aiErrorMessage, providerDefaults, trimAiText } from "./ai-provider-options";
+import {
+  aiErrorMessage,
+  providerDefaults,
+  resolveProviderProtocolChange,
+  toProviderProtocolMode,
+  trimAiText,
+  type AiProviderProtocolMode,
+} from "./ai-provider-options";
 import {
   customHeadersErrorMessageKey,
   resolveCustomHeadersDraft,
@@ -81,11 +88,10 @@ export const AiProviderAddConnectionStep = ({
       count: AI_REQUEST_HEADER_LIMITS.maxHeaders,
     })
     : null;
-  const handleProviderChange = (next: AiProvider) => {
-    const previous = providerDefaults[provider];
-    const defaults = providerDefaults[next];
-    onProviderChange(next);
-    if (!baseUrl || baseUrl === previous.baseUrl) onBaseUrlChange(defaults.baseUrl);
+  const handleProtocolModeChange = (nextMode: AiProviderProtocolMode) => {
+    const resolved = resolveProviderProtocolChange(provider, baseUrl, nextMode);
+    onProviderChange(resolved.provider);
+    if (resolved.baseUrl !== baseUrl) onBaseUrlChange(resolved.baseUrl);
   };
 
   return (
@@ -107,10 +113,14 @@ export const AiProviderAddConnectionStep = ({
           <Input className="h-9 text-xs" value={displayName} onChange={(event) => onDisplayNameChange(event.target.value)} required maxLength={80} />
         </Field>
         <Field label={t("aiModel.provider")}>
-          <Select value={provider} onValueChange={(value) => handleProviderChange(value as AiProvider)}>
+          <Select
+            value={toProviderProtocolMode(provider, baseUrl)}
+            onValueChange={(value) => handleProtocolModeChange(value as AiProviderProtocolMode)}
+          >
             <SelectTrigger className="h-9 text-xs font-normal"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="openai-compatible">{t("aiModel.providers.openai-compatible")}</SelectItem>
+              <SelectItem value="openai-responses">{t("aiModel.providers.openai-responses", { defaultValue: "OpenAI Responses" })}</SelectItem>
               <SelectItem value="anthropic">{t("aiModel.providers.anthropic")}</SelectItem>
               <SelectItem value="google">{t("aiModel.providers.google")}</SelectItem>
             </SelectContent>

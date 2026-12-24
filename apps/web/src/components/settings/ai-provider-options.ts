@@ -1,6 +1,60 @@
 import type { AiProvider } from "@edgeever/shared";
 import { ApiRequestError } from "@/lib/api";
 
+export type AiProviderProtocolMode = AiProvider | "openai-responses";
+
+export const OPENAI_RESPONSES_DEFAULT_BASE_URL = "https://api.openai.com/v1/responses";
+
+export const isOpenAiResponsesBaseUrl = (baseUrl: string | null | undefined) =>
+  /\/responses\/?$/i.test((baseUrl ?? "").trim());
+
+export const toProviderProtocolMode = (
+  provider: AiProvider,
+  baseUrl: string | null | undefined,
+): AiProviderProtocolMode => (
+  provider === "openai-compatible" && isOpenAiResponsesBaseUrl(baseUrl)
+    ? "openai-responses"
+    : provider
+);
+
+export const resolveProviderProtocolChange = (
+  currentProvider: AiProvider,
+  currentBaseUrl: string,
+  nextMode: AiProviderProtocolMode,
+): { provider: AiProvider; baseUrl: string } => {
+  const trimmedUrl = trimAiText(currentBaseUrl);
+  const previousDefault = providerDefaults[currentProvider].baseUrl;
+  const isDefaultUrl = !trimmedUrl
+    || trimmedUrl === previousDefault
+    || trimmedUrl === OPENAI_RESPONSES_DEFAULT_BASE_URL;
+
+  if (nextMode === "openai-responses") {
+    if (isDefaultUrl) {
+      return { provider: "openai-compatible", baseUrl: OPENAI_RESPONSES_DEFAULT_BASE_URL };
+    }
+    const normalized = trimmedUrl.replace(/\/+$/, "");
+    return {
+      provider: "openai-compatible",
+      baseUrl: /\/responses$/i.test(normalized) ? normalized : `${normalized}/responses`,
+    };
+  }
+
+  if (nextMode === "openai-compatible") {
+    if (isDefaultUrl) {
+      return { provider: "openai-compatible", baseUrl: providerDefaults["openai-compatible"].baseUrl };
+    }
+    return {
+      provider: "openai-compatible",
+      baseUrl: trimmedUrl.replace(/\/+$/, "").replace(/\/responses$/i, ""),
+    };
+  }
+
+  return {
+    provider: nextMode,
+    baseUrl: isDefaultUrl ? providerDefaults[nextMode].baseUrl : currentBaseUrl,
+  };
+};
+
 export const providerDefaults: Record<AiProvider, { displayName: string; baseUrl: string; modelId: string }> = {
   "openai-compatible": { displayName: "OpenAI-compatible", baseUrl: "https://api.openai.com/v1", modelId: "gpt-5.6-luna" },
   anthropic: { displayName: "Anthropic", baseUrl: "https://api.anthropic.com/v1", modelId: "claude-sonnet-5-5" },

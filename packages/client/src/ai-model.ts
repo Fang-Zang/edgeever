@@ -3,6 +3,7 @@ import { createGoogle } from "@ai-sdk/google";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { AiProvider } from "@edgeever/shared";
 import { mergeAiRequestHeaders } from "@edgeever/shared/ai-generation";
+import { createOpenAICompatibleFetch } from "./openai-compatible-compat";
 
 export const openaiCompatibleHeaders = (baseUrl: string) => {
   try {
@@ -45,7 +46,10 @@ export const createClientAiModel = (config: {
         apiKey: config.apiKey,
         includeUsage: true,
         headers: mergeAiRequestHeaders(openaiCompatibleHeaders(config.baseUrl), config.requestHeaders),
-        fetch: config.fetch,
+        fetch: createOpenAICompatibleFetch(config.fetch ?? globalThis.fetch, {
+          baseUrl: config.baseUrl,
+          modelId: config.modelId,
+        }),
       })(config.modelId);
   }
 };

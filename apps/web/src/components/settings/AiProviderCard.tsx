@@ -3,7 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AI_REQUEST_HEADER_LIMITS, type AiDiscoveredModel, type AiModelConfig, type AiProvider, type AiProviderConfig, type AuthSession } from "@edgeever/shared";
 import { CheckCircle2, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { aiErrorMessage, isLegacyProviderDisplayName, providerDefaults, trimAiText } from "@/components/settings/ai-provider-options";
+import {
+  aiErrorMessage,
+  isLegacyProviderDisplayName,
+  resolveProviderProtocolChange,
+  toProviderProtocolMode,
+  trimAiText,
+  type AiProviderProtocolMode,
+} from "@/components/settings/ai-provider-options";
 import {
   customHeadersErrorMessageKey,
   resolveCustomHeadersDraft,
@@ -217,11 +224,10 @@ export const AiProviderCard = ({ provider: saved, defaultDisplayName, defaultMod
     || customHeadersDraft.dirty;
   const connectionError = saveMutation.error ?? testMutation.error;
   const cardError = toggleMutation.error ?? deleteMutation.error ?? addModelMutation.error ?? deleteModelMutation.error;
-  const handleProviderChange = (next: AiProvider) => {
-    const previous = providerDefaults[provider];
-    const defaults = providerDefaults[next];
-    setProvider(next);
-    if (!baseUrl || baseUrl === previous.baseUrl) setBaseUrl(defaults.baseUrl);
+  const handleProtocolModeChange = (nextMode: AiProviderProtocolMode) => {
+    const resolved = resolveProviderProtocolChange(provider, baseUrl, nextMode);
+    setProvider(resolved.provider);
+    if (resolved.baseUrl !== baseUrl) setBaseUrl(resolved.baseUrl);
   };
   const resetConnectionForm = () => {
     setProvider(saved.provider);
@@ -419,10 +425,15 @@ export const AiProviderCard = ({ provider: saved, defaultDisplayName, defaultMod
                 <Input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={80} disabled={readOnly} />
               </Field>
               <Field label={t("aiModel.provider")}>
-                <Select value={provider} onValueChange={(value) => handleProviderChange(value as AiProvider)} disabled={readOnly}>
+                <Select
+                  value={toProviderProtocolMode(provider, baseUrl)}
+                  onValueChange={(value) => handleProtocolModeChange(value as AiProviderProtocolMode)}
+                  disabled={readOnly}
+                >
                   <SelectTrigger className="h-10"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="openai-compatible">{t("aiModel.providers.openai-compatible")}</SelectItem>
+                    <SelectItem value="openai-responses">{t("aiModel.providers.openai-responses", { defaultValue: "OpenAI Responses" })}</SelectItem>
                     <SelectItem value="anthropic">{t("aiModel.providers.anthropic")}</SelectItem>
                     <SelectItem value="google">{t("aiModel.providers.google")}</SelectItem>
                   </SelectContent>

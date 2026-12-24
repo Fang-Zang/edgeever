@@ -36,14 +36,22 @@ export const isConfiguredAiEndpoint = (target: URL, method: string, config: Prov
       && /^[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent)$/.test(suffix);
   }
   if (target.search) return false;
+  const responsesRoot = config.provider === "openai-compatible" && root.toLowerCase().endsWith("/responses")
+    ? root.slice(0, -"/responses".length)
+    : null;
+  const apiRoot = responsesRoot ?? root;
   if (method === "GET") {
-    return target.pathname === `${root}/models`
+    return target.pathname === `${apiRoot}/models`
       || (config.provider === "anthropic" && isModelMetadata)
       // LiteLLM proxy reports limits on /model/info.
-      || (config.provider === "openai-compatible" && target.pathname === `${root}/model/info`);
+      || (config.provider === "openai-compatible" && target.pathname === `${apiRoot}/model/info`);
   }
   if (method !== "POST") return false;
   if (config.provider === "anthropic") return target.pathname === `${root}/messages`;
+  if (responsesRoot !== null) {
+    return target.pathname === `${responsesRoot}/responses`
+      || target.pathname === `${responsesRoot}/audio/transcriptions`;
+  }
   return config.provider === "openai-compatible"
     && (target.pathname === `${root}/chat/completions` || target.pathname === `${root}/audio/transcriptions`);
 };

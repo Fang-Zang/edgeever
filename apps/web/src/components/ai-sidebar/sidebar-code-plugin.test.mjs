@@ -32,4 +32,18 @@ describe("sidebarCodePlugin", () => {
     expect(result.tokens[0][0]?.content).toBe("hello");
     expect(result.tokens[1][0]?.content).toBe("world");
   });
+
+  test("returns cached highlight result for repeated identical code blocks", () => {
+    const first = sidebarCodePlugin.highlight({
+      code: "const cachedValue = 123;",
+      language: "ts",
+      themes: ["github-light", "github-dark"],
+    });
+    const second = sidebarCodePlugin.highlight({
+      code: "const cachedValue = 123;",
+      language: "typescript",
+      themes: ["github-light", "github-dark"],
+    });
+    expect(second).toBe(first);
+  });
 });

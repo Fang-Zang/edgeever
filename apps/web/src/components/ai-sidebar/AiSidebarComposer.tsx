@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowUp, FileText, Plus } from "lucide-react";
 import { buildRevisionDiffRows } from "@edgeever/shared";
@@ -180,7 +180,7 @@ export function SelectionReplyActions({
   );
 }
 
-export function SidebarComposer({
+export const SidebarComposer = memo(function SidebarComposer({
   attachments,
   attachmentError,
   busy,
@@ -376,4 +376,4 @@ export function SidebarComposer({
       {attachmentError ? <p role="alert" className="text-xs font-medium text-rose-700">{attachmentError}</p> : null}
     </div>
   );
-}
+});

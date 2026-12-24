@@ -74,8 +74,65 @@ export function useAiSidebarLocalAgent({
   const localThreadIdRef = useRef(localThreadId);
   const localPersistTimerRef = useRef<number | null>(null);
   const imagesByTurnRef = useRef(new Map<string, Map<string, LocalImage>>());
+  const pendingLocalTextRef = useRef(new Map<string, { text: string; messageId?: string }>());
+  const pendingLocalReasoningRef = useRef(new Map<string, string>());
+  const localFlushHandleRef = useRef<{ id: number; raf: boolean } | null>(null);
   localTurnsRef.current = localTurns;
   localThreadIdRef.current = localThreadId;
+
+  const cancelLocalStreamFlush = () => {
+    const handle = localFlushHandleRef.current;
+    if (!handle) return;
+    localFlushHandleRef.current = null;
+    if (handle.raf && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(handle.id);
+    } else if (typeof window !== "undefined") {
+      window.clearTimeout(handle.id);
+    }
+  };
+
+  const flushLocalStreamBuffers = () => {
+    cancelLocalStreamFlush();
+    const pendingText = pendingLocalTextRef.current;
+    const pendingReasoning = pendingLocalReasoningRef.current;
+    if ((pendingText.size === 0 && pendingReasoning.size === 0) || !aliveRef.current) {
+      pendingText.clear();
+      pendingReasoning.clear();
+      return;
+    }
+    const textBatch = new Map(pendingText);
+    const reasoningBatch = new Map(pendingReasoning);
+    pendingText.clear();
+    pendingReasoning.clear();
+    setLocalTurns((previous) => {
+      let changed = false;
+      const next = previous.map((turn) => {
+        if (turn.status === "cancelled") return turn;
+        let updated = turn;
+        const textEntry = textBatch.get(turn.id);
+        if (textEntry) {
+          updated = appendLocalAgentText(updated, textEntry.text, textEntry.messageId, updated.adapterId === "codex");
+          changed = true;
+        }
+        const reasoningDelta = reasoningBatch.get(turn.id);
+        if (reasoningDelta) {
+          updated = { ...updated, reasoning: mergeReasoning(updated.reasoning, reasoningDelta) };
+          changed = true;
+        }
+        return updated;
+      });
+      return changed ? next : previous;
+    });
+  };
+
+  const scheduleLocalStreamFlush = () => {
+    if (localFlushHandleRef.current) return;
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      localFlushHandleRef.current = { id: window.requestAnimationFrame(flushLocalStreamBuffers), raf: true };
+    } else if (typeof window !== "undefined") {
+      localFlushHandleRef.current = { id: window.setTimeout(flushLocalStreamBuffers, 16), raf: false };
+    }
+  };
 
   useEffect(() => {
     const turnIds = localTurnsRef.current.map((turn) => turn.id);
@@ -108,6 +165,7 @@ export function useAiSidebarLocalAgent({
   useEffect(() => {
     if (!localTurns.length && !readStorage(AI_SIDEBAR_LOCAL_THREADS_KEY)) return;
     if (localPersistTimerRef.current != null) window.clearTimeout(localPersistTimerRef.current);
+    const delay = localTurns.some((turn) => turn.status === "running") ? 1500 : 400;
     localPersistTimerRef.current = window.setTimeout(() => {
       try {
         const saved = saveLocalAgentTurns(
@@ -119,7 +177,7 @@ export function useAiSidebarLocalAgent({
       } catch {
         // Private mode can reject storage writes. The open chat still stays in memory.
       }
-    }, 400);
+    }, delay);
     return () => {
       if (localPersistTimerRef.current != null) window.clearTimeout(localPersistTimerRef.current);
     };
@@ -127,6 +185,7 @@ export function useAiSidebarLocalAgent({
 
   useEffect(() => {
     const flush = () => {
+      flushLocalStreamBuffers();
       if (localPersistTimerRef.current != null) window.clearTimeout(localPersistTimerRef.current);
       if (!localTurnsRef.current.length && !readStorage(AI_SIDEBAR_LOCAL_THREADS_KEY)) return;
       try {
@@ -160,21 +219,25 @@ export function useAiSidebarLocalAgent({
     const turnId = acpTurnIdsRef.current.get(event.requestId);
     if (!turnId || !aliveRef.current) return;
     if (event.type === "text-delta") {
-      setLocalTurns((previous) => previous.map((turn) =>
-        turn.id === turnId && turn.status !== "cancelled"
-          ? appendLocalAgentText(turn, event.text, event.messageId, turn.adapterId === "codex")
-          : turn,
-      ));
+      const existing = pendingLocalTextRef.current.get(turnId);
+      if (existing && existing.messageId !== event.messageId) {
+        flushLocalStreamBuffers();
+      }
+      const current = pendingLocalTextRef.current.get(turnId);
+      pendingLocalTextRef.current.set(turnId, {
+        text: current ? current.text + event.text : event.text,
+        messageId: event.messageId,
+      });
+      scheduleLocalStreamFlush();
       return;
     }
     if (event.type === "reasoning") {
-      setLocalTurns((previous) => previous.map((turn) =>
-        turn.id === turnId && turn.status !== "cancelled"
-          ? { ...turn, reasoning: mergeReasoning(turn.reasoning, event.text) }
-          : turn,
-      ));
+      const current = pendingLocalReasoningRef.current.get(turnId) ?? "";
+      pendingLocalReasoningRef.current.set(turnId, mergeReasoning(current, event.text));
+      scheduleLocalStreamFlush();
       return;
     }
+    flushLocalStreamBuffers();
     if (event.type === "tool") {
       setLocalTurns((previous) => previous.map((turn) => {
         if (turn.id !== turnId || turn.status === "cancelled") return turn;

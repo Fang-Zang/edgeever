@@ -211,3 +211,13 @@ test("returns 503 without calling upstream when saved headers are forbidden or u
     expect(calls).toBe(0);
   }
 });
+
+test("target matching supports configured OpenAI Responses endpoints", () => {
+  const responsesProvider = { provider: "openai-compatible", base_url: "https://api.openai.com/v1/responses" };
+  expect(isConfiguredAiEndpoint(new URL("https://api.openai.com/v1/responses"), "POST", responsesProvider)).toBe(true);
+  expect(isConfiguredAiEndpoint(new URL("https://api.openai.com/v1/models"), "GET", responsesProvider)).toBe(true);
+  expect(isConfiguredAiEndpoint(new URL("https://api.openai.com/v1/model/info"), "GET", responsesProvider)).toBe(true);
+  expect(isConfiguredAiEndpoint(new URL("https://api.openai.com/v1/audio/transcriptions"), "POST", responsesProvider)).toBe(true);
+  expect(isConfiguredAiEndpoint(new URL("https://api.openai.com/v1/chat/completions"), "POST", responsesProvider)).toBe(false);
+  expect(isConfiguredAiEndpoint(new URL("https://other.example/v1/responses"), "POST", responsesProvider)).toBe(false);
+});

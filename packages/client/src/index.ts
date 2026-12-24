@@ -117,6 +117,7 @@ export type {
 } from "./resource-transfer";
 export { ApiRequestError } from "./request-transport";
 export type { ApiResponseDiagnostics, EdgeEverClientRequestContext } from "./request-transport";
+export type { CompanionStreamPhase, CompanionStreamStatus } from "./companion-retry";
 
 /** The second-step challenge carried by a 401 `mfa_required` login error. */
 export const getMfaChallenge = (error: unknown): MfaChallenge | null => {

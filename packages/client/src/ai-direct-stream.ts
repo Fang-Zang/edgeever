@@ -8,6 +8,7 @@ import {
 } from "@edgeever/shared/ai-generation";
 import { isAiTruncatedFinishReason, parseAiOutputLimitFromError } from "@edgeever/shared/ai-model-capabilities";
 import type { AiGenerationSegment } from "@edgeever/shared/ai-generation-segments";
+import { createOpenAICompatibleFetch } from "./openai-compatible-compat";
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" ? value as Record<string, unknown> : null;
@@ -30,7 +31,10 @@ export const streamDirectAiGeneration = async (
 ): Promise<void> => {
   const request = buildAiDirectProviderRequest(prepared, attachments ?? []);
   if (!options.retried) options.onEvent({ type: "start" });
-  const response = await options.fetch(request.url, {
+  const requestFetch = prepared.provider === "openai-compatible"
+    ? createOpenAICompatibleFetch(options.fetch, { baseUrl: prepared.baseUrl, modelId: prepared.modelId })
+    : options.fetch;
+  const response = await requestFetch(request.url, {
     method: "POST",
     headers: request.headers,
     body: request.body,

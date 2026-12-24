@@ -1,6 +1,7 @@
 import type { AiModelCapabilityLimits, AiModelMetadataEndpoint, AiProvider } from "@edgeever/shared";
 import { mergeAiRequestHeaders } from "@edgeever/shared/ai-generation";
 import { AI_MODEL_CAPABILITY_NONE, parseAiModelCapabilityLimits } from "@edgeever/shared/ai-model-capabilities";
+import { stripOpenAiResponsesSuffix } from "./openai-responses-compat";
 
 type DetectionTarget = {
   provider: AiProvider;
@@ -62,7 +63,9 @@ const detectFromService = async (
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
 ): Promise<AiModelCapabilityLimits | null> => {
-  const base = target.baseUrl.trim().replace(/\/+$/, "");
+  const base = target.provider === "openai-compatible"
+    ? stripOpenAiResponsesSuffix(target.baseUrl)
+    : target.baseUrl.trim().replace(/\/+$/, "");
   const headers = providerHeaders(target);
   const read = async (url: string, endpoint: AiModelMetadataEndpoint, missingIsEmpty: boolean) => {
     const response = await fetchImpl(url, { method: "GET", headers, signal });
