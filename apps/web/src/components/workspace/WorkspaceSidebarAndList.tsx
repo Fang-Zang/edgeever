@@ -5,7 +5,7 @@ import {
   type SetStateAction,
 } from "react";
 import { useTranslation } from "react-i18next";
-import type { AuthUser, Notebook } from "@edgeever/shared";
+import type { AuthUser, CloudInstanceInfo, Notebook } from "@edgeever/shared";
 import { toggleMobileMemoSelection } from "@edgeever/shared/mobile-ui";
 import { MemoListPane } from "@/components/MemoListPane";
 import type { useWorkspaceMutations } from "@/hooks/useWorkspaceMutations";
@@ -55,6 +55,7 @@ type WorkspaceSidebarAndListProps = {
   pullToRefresh: ReturnType<typeof useWorkspacePullToRefresh>;
   authRequired: boolean;
   user: AuthUser | null;
+  cloud?: CloudInstanceInfo | null;
   demoMode: boolean;
   isLoggingOut: boolean;
   onLogout: () => void;
@@ -120,6 +121,7 @@ export const WorkspaceSidebarAndList = ({
   pullToRefresh,
   authRequired,
   user,
+  cloud = null,
   demoMode,
   isLoggingOut,
   onLogout,
@@ -176,6 +178,7 @@ export const WorkspaceSidebarAndList = ({
       <aside
         id="edgeever-notebook-sidebar"
         data-plugin-sidebar-view={plugin.activeSidebarViewKey ?? undefined}
+        data-cloud-trial-handled={cloud?.isTrial && cloud?.billingUrl ? "true" : undefined}
         className={cn(
           "edgeever-workspace-sidebar relative min-h-0 overflow-hidden border-r",
           hideSidebarPane
@@ -211,6 +214,7 @@ export const WorkspaceSidebarAndList = ({
                     isLoading={queries.notebooksQuery.isLoading}
                     authRequired={authRequired}
                     user={user}
+                    cloud={cloud}
                     selectedNotebookId={selection.selectedNotebookId}
                     view={memoView}
                     canCreateMemo={queries.canCreateMemo}

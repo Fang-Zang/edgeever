@@ -1,3 +1,4 @@
+import type { CloudInstanceInfo } from "@edgeever/shared";
 import type { Bindings } from "./api-context";
 import { AppError } from "./app-error";
 import type { DatabaseAdapter } from "./storage-contract";
@@ -79,7 +80,16 @@ export const getInstanceUsedStorageBytes = async (db: DatabaseAdapter): Promise<
   const row = await db.prepare(
     `SELECT COALESCE(SUM(byte_size), 0) AS total_bytes FROM resources WHERE is_deleted = 0`,
   ).first<{ total_bytes: number }>();
-  return Number(row?.total_bytes ?? 0);
+  let publishBytes = 0;
+  try {
+    const publishRow = await db.prepare(
+      `SELECT COALESCE(SUM(byte_size), 0) AS total_bytes FROM publish_images`,
+    ).first<{ total_bytes: number }>();
+    publishBytes = Number(publishRow?.total_bytes ?? 0);
+  } catch {
+    // Legacy schemas before migration 0094 have no publish_images table.
+  }
+  return Number(row?.total_bytes ?? 0) + publishBytes;
 };
 
 export const assertInstanceUploadAllowed = async (
@@ -119,4 +129,56 @@ export const buildPublicShareReportHref = (
   const target = new URL(base);
   target.searchParams.set("url", pageUrl);
   return target.toString();
+};
+
+export const isManagedCloudEdition = (env: Pick<Bindings, "EDGE_EVER_EDITION">): boolean =>
+  env.EDGE_EVER_EDITION?.trim().toLowerCase() === "cloud";
+
+export const getCloudDisplayName = (
+  env: Pick<Bindings, "EDGE_EVER_EDITION" | "EDGE_EVER_CLOUD_NAME">,
+): string | null => {
+  if (!isManagedCloudEdition(env)) return null;
+  const trimmed = env.EDGE_EVER_CLOUD_NAME?.trim();
+  return trimmed || "EdgeEver Cloud";
+};
+
+export const normalizeBillingUrl = (value: string | null | undefined): string | null => {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  return normalizeHttpUrl(trimmed);
+};
+
+export const normalizeIsoTimestamp = (value: string | null | undefined): string | null => {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+};
+
+export const getCloudInstanceInfo = (
+  env: Pick<
+    Bindings,
+    | "EDGE_EVER_EDITION"
+    | "EDGE_EVER_CLOUD_NAME"
+    | "EDGE_EVER_CLOUD_PLAN"
+    | "EDGE_EVER_CLOUD_TRIAL"
+    | "EDGE_EVER_CLOUD_TRIAL_ENDS_AT"
+    | "EDGE_EVER_CLOUD_BILLING_URL"
+  >,
+): CloudInstanceInfo | null => {
+  const name = getCloudDisplayName(env);
+  if (!name) return null;
+  const planCode = env.EDGE_EVER_CLOUD_PLAN?.trim().toLowerCase() || null;
+  const isTrial = isTrueFlag(env.EDGE_EVER_CLOUD_TRIAL);
+  const trialEndsAt = isTrial ? normalizeIsoTimestamp(env.EDGE_EVER_CLOUD_TRIAL_ENDS_AT) : null;
+  const billingUrl = normalizeBillingUrl(env.EDGE_EVER_CLOUD_BILLING_URL);
+  return {
+    name,
+    ...(planCode ? { planCode } : {}),
+    ...(isTrial ? { isTrial: true } : {}),
+    ...(trialEndsAt ? { trialEndsAt } : {}),
+    ...(billingUrl ? { billingUrl } : {}),
+  };
 };

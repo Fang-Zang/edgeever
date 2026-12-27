@@ -12,6 +12,8 @@ import { createDesktopConnectorExecutor } from "./connector-executor.mjs";
 import { desktopDialogCopy, formatDesktopCopy } from "./desktop-copy.mjs";
 import { createDesktopDiagnosticsRuntime } from "./desktop-diagnostics-runtime.mjs";
 import { createDesktopTelemetryReporter } from "./desktop-telemetry.mjs";
+import { resourceRequestHeaders } from "./resource-request.mjs";
+import { credentialForUrl } from "./session-credential.mjs";
 import { createDesktopShellMenuController } from "./desktop-shell-menu.mjs";
 import { createDesktopUpdateController } from "./desktop-update-controller.mjs";
 import { isSupportedAssociatedFile } from "./file-association.mjs";
@@ -484,7 +486,12 @@ const startApplication = async () => {
   sidecarAndStorage.registerResourceProtocol();
   await sidecarAndStorage.preparePackagedRendererOrigin();
   const initialSidecar = await sidecarAndStorage.startSidecar();
-  if (!initialSidecar) throw new Error("EdgeEver sidecar is unavailable");
+  if (!initialSidecar) {
+    throw Object.assign(new Error("EdgeEver sidecar is unavailable"), {
+      sidecarMissing: true,
+      sidecarPath: sidecarAndStorage.sidecarPath,
+    });
+  }
   await initialSidecar.waitUntilReady();
   void writeDiagnostic("sidecar.ready", { scope: sidecarAndStorage.getSidecarScopeKey() });
   shellMenuController.createTray();
@@ -613,6 +620,16 @@ const startApplication = async () => {
   createDesktopTelemetryReporter({
     app,
     getConfiguredApiBaseUrl: () => sidecarAndStorage.getConfiguredApiBaseUrl(),
+    getRequestHeadersForOrigin: async (origin) => {
+      const healthUrl = `${origin}/api/health`;
+      const sessionToken = credentialForUrl(
+        sidecarAndStorage.getDesktopSessionToken(),
+        sidecarAndStorage.getDesktopSessionTokenOrigin(),
+        healthUrl,
+      );
+      const cookies = await session.defaultSession.cookies.get({ url: healthUrl }).catch(() => []);
+      return resourceRequestHeaders({ cookies, sessionToken });
+    },
   }).start();
   windowsController.handleOpenTarget(process.argv);
   windowsController.markProtocolUrlsReady();
